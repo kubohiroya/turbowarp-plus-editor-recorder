@@ -1,6 +1,6 @@
 {
   "name": "@kubohiroya/turbowarp-plus-editor-recorder",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Record a chosen part of TurboWarp Plus Editor as a video or an animated GIF",
   "type": "module",
   "license": "MPL-2.0",
@@ -8,8 +8,18 @@
     "type": "git",
     "url": "https://github.com/kubohiroya/turbowarp-plus-editor-recorder.git"
   },
-  "files": ["dist", "src", "README.md", "README.ja.md", "LICENSE", "THIRD_PARTY_NOTICES.txt"],
-  "publishConfig": {"access": "public", "tag": "latest"},
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "README.ja.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "latest"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -25,7 +35,9 @@
     "test:distribution": "node --test test/distribution.check.ts",
     "prepack": "npm run build"
   },
-  "dependencies": {"gifenc": "1.0.3"},
+  "dependencies": {
+    "gifenc": "1.0.3"
+  },
   "devDependencies": {
     "@playwright/test": "1.64.1",
     "@types/node": "24.10.1",
