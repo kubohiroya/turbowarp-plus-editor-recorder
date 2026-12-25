@@ -167,3 +167,29 @@ test('a browser without region capture offers no button', async t => {
     await page.evaluate(() => {void (window as any).go();});
     await page.waitForFunction(() => (window as any).touring);
 });
+
+test('the panel and the Stop button work over a modal dialog, and outlive it', async t => {
+    const page = await editor(t, '?record=video&tour_url=a.txt');
+    await page.evaluate(() => {
+        void (window as any).go();
+        const dialog = document.createElement('dialog');
+        dialog.innerHTML = '<button>View project</button>';
+        dialog.querySelector('button')!.onclick = () => {dialog.close(); dialog.remove();};
+        document.body.append(dialog); dialog.showModal();
+    });
+    await record(page);
+    await page.waitForFunction(() => (window as any).touring);
+    await page.waitForTimeout(600);
+    await page.getByRole('button', {name: 'View project'}).click();
+    await page.waitForTimeout(600);
+    await page.evaluate(() => (window as any).tour({type: 'end'}));
+    await page.getByRole('link', {name: 'Save'}).waitFor();
+    assert.match((await saved(page)).name, /\.(mp4|webm)$/);
+    // Removed together with a dialog, the open panel comes back.
+    await page.evaluate(() => {const dialog = document.createElement('dialog'); document.body.append(dialog); dialog.showModal();});
+    await page.waitForFunction(() => document.querySelector('dialog [data-tw-plus-recorder]'));
+    await page.waitForTimeout(250);
+    await page.evaluate(() => document.querySelector('dialog')!.remove());
+    await page.getByRole('button', {name: 'Close'}).click();
+    assert.equal(await page.locator('[data-tw-plus-recorder]').count(), 0);
+});

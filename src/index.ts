@@ -105,6 +105,19 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
         panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', t.title);
         root.append(style, frame, panel, live);
         document.body.append(host);
+        // A modal dialog makes the rest of the page inert, so the panel works only inside it. Closing it may remove the panel too.
+        let shown: HTMLElement[] = [];
+        const settle = () => {
+            // Removed from the page, the parts are already closed. Reopen those that were open before that.
+            if (host.isConnected) shown = [frame, panel, live].filter(item => item.matches(':popover-open'));
+            const home = [...document.querySelectorAll('dialog[open]')].filter(dialog => dialog.matches(':modal')).pop() || document.body;
+            if (host.parentNode === home) return;
+            const focused = root.activeElement as HTMLElement | null;
+            home.append(host);
+            for (const item of shown) {if (item.matches(':popover-open')) item.hidePopover(); item.showPopover();}
+            focused?.focus();
+        };
+        const settling = view.setInterval(settle, 100);
 
         // Cropping follows an element of the page itself, so the frame around it stays outside the recording.
         const target = make('div');
@@ -139,7 +152,7 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
         close = () => {
             close = undefined;
             running?.abort(); forget(); releaseTour();
-            view.removeEventListener('resize', resized);
+            view.removeEventListener('resize', resized); view.clearInterval(settling);
             host.remove(); target.remove();
             control?.update({expanded: false}); control?.focus();
         };
