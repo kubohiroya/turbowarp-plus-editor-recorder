@@ -70,7 +70,9 @@ npm run test:browser
 
 ## 作品からの区間指定
 
-ホストが `attachRecorder` の `project` に `ProjectRecordingHost` を渡したときだけ、ハンドルの `project` が有効になる。既存の手動録画とツアーはそのまま使える。同じ表示面で録画の準備が重なると、作品側は `BUSY` を受け取る。ブロックの登録と製品の確認画面への接続は別途必要。
+Plus Editor は拡張を読み込む前に `registerProjectRecorder(vm, offer, getLocale)` を呼び、同じ VM で `attachRecorder({vm, document, locale, controls})` を呼ぶ。前者は作品用の `twplusrecorder` を登録し、後者はステージの確認、共有の停止、プレビューを担当する。独自ホストは `project` に `ProjectRecordingHost` を渡して確認画面を差し替えられる。既存の手動録画とツアーはそのまま使える。同じ表示面で録画の準備が重なると、作品側は `BUSY` を受け取る。録画できるかの照会は許可を要求しない。実行画面を表示し、準備ブロックで「ステージの録画を許可」を押して共有する。作品チャットには登録時の `recording` を渡す。配布 HTML では `createRecorderExtensionClass(getLocale)` で同じブロックを登録する。録画機能を持たないプレイヤーでは状態は `idle`、準備の結果は `UNAVAILABLE` になり、作品を続けられる。
+
+準備ブロックで命令、秒数、名前付きの印、一般用シンボルのいずれかを使う。シンボルとイベントはステージから参照可能な定義に限る。開始・完成・失敗はハットごとに結果を保持する。イベント送信を登録しても録画は始まらない。
 
 - `stage()` で現在のステージ表示枠を返す。ホストは `confirm(request)` で対象と `notice` を示す。タブの音声を希望する場合は `soundNotice` を表示し、音声用の確認を別に取る。本人が押したボタンのイベントから `request.approve(event, audioConfirmed)` を呼ぶ。拒否や停止は `request.stop()` で行う。共有中の表示と停止ボタンは録画範囲の外に置き、`request.signal` の中断時に外す。許可待ちと開始待ちはそれぞれ最長120秒。
 - `preview(file, close)` はホストだけが受け取る。本人に保存か破棄を選んでもらい、プレビューを閉じるときに生成した URL を解放して `close()` を呼ぶ。作品が受け取る結果は形式・幅・高さ・秒数に限る。
@@ -89,4 +91,4 @@ await playScene();
 recorder?.mark('到着');
 ```
 
-切り戻す場合はハンドルを破棄し、`project` を渡さない従来の接続へ戻す。
+切り戻す場合は表示と登録の両方を `dispose()` し、登録を外して`project` を渡さない従来の接続へ戻す。

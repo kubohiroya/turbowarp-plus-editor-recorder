@@ -70,7 +70,9 @@ The license is MPL-2.0. GIF files are written with [gifenc](https://github.com/m
 
 ## Project recording segments
 
-Passing a trusted `ProjectRecordingHost` as the `project` option of `attachRecorder` enables `handle.project`. Manual and tour recording remain available. A project receives `BUSY` if the same document is already in use. Block registration and the product's consent UI require separate integration.
+Call `registerProjectRecorder(vm, offer, getLocale)` before loading extensions, then `attachRecorder({vm, document, locale, controls})` with the same VM. The first registers `twplusrecorder` and the second supplies the stage prompt, sharing indicator, stop button and local preview. Custom hosts can replace the prompt with a trusted `ProjectRecordingHost` in `project`. Manual and tour recording remain available. A project receives `BUSY` if the same document is already in use. Checking support never requests permission. Show the run view and choose **Allow stage recording** when prompted by a prepare block. Pass the registration’s `recording` port to project chat. A packaged player can register `createRecorderExtensionClass(getLocale)` without a host. Its status is `idle` and preparation returns `UNAVAILABLE`, so the project can continue.
+
+Choose command, elapsed seconds, named marks or general symbols for recording. Symbols and events must be visible to the stage. Start, completion and failure hats retain their own results. Binding an event never starts recording.
 
 - Return the current stage frame from `stage()`. In `confirm(request)`, show the target and `notice`. If requested, show `soundNotice` and obtain separate consent for tab audio. Call `request.approve(event, audioConfirmed)` in the user's click handler. Call `request.stop()` to decline or stop. Keep a sharing indicator and Stop button outside the frame until `request.signal` aborts. The permission and start waits each expire after 120 seconds.
 - Only the host receives `preview(file, close)`. Let the user save or discard the recording. Revoke any object URLs and call `close()` when the preview closes. Projects receive only the format, width, height and duration.
@@ -89,4 +91,4 @@ await playScene();
 recorder?.mark('arrival');
 ```
 
-To roll back, dispose the handle and reconnect without the `project` option.
+To roll back, dispose both handles, remove registration and reconnect without the `project` option.
