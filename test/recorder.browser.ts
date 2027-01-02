@@ -14,10 +14,29 @@ const html = `<!doctype html><style>body{margin:0;background:#f00;height:100vh}
 async function editor(t: TestContext, query = '', allow = true) {
     for (const flag of ['E2E_HEADED', 'E2E_NATIVE', 'TW_PLUS_NATIVE_INPUT']) assert.notEqual(process.env[flag], '1');
     const bundle = await build({stdin: {resolveDir: process.cwd(), loader: 'ts', contents: `
-        import {attachRecorder} from './src/index.ts';
+        import {attachRecorder, registerProjectRecorder} from './src/index.ts';
         const controls = {addButton(options) {window.control = options; window.shown = {}; window.added = (window.added || 0) + 1;
             return {update: state => Object.assign(window.shown, state), focus() {}, dispose() {}};}};
         const vm = {on: (event, listener) => {window.loaded = listener;}, removeListener() {}};
+        window.offerBlocks = () => {
+            window.recorder.dispose();
+            window.hats = [];
+            const listeners = window.runtimeListeners = new Map();
+            vm.runtime = window.runtime = {
+                on: (kind, listener) => listeners.set(kind, listener),
+                off: (kind, listener) => {if (listeners.get(kind) === listener) listeners.delete(kind);},
+                emit: kind => listeners.get(kind)?.(),
+                startHats(op, fields) {
+                    const thread = {};
+                    window.hats.push({op, fields, thread});
+                    return [thread];
+                }
+            };
+            window.host = registerProjectRecorder(vm, (id, Blocks) => {window.blocks = new Blocks();});
+            window.util = {thread: {}};
+            window.attach();
+            window.host.recording.subscribe(active => window.activity.push(active));
+        };
         window.attachProject = project => {window.recorder = attachRecorder({document, locale: 'en', controls, vm, project});};
         window.attach = () => {window.recorder = attachRecorder({document, locale: 'en', controls, vm});}; attach();
         window.activity = [];
@@ -389,4 +408,94 @@ test('losing the stage releases an armed stream without a preview', async t => {
     await page.waitForFunction(() => (window as any).request.signal.aborted);
     assert.equal(await page.evaluate(() => (window as any).project.status().error), 'OTHER_SURFACE');
     assert.equal(await value(page, 'preview'), undefined);
+});
+
+test('project blocks ask before capture, report the actual format, and never download automatically', async t => {
+    const page = await editor(t);
+    const downloads: string[] = [];
+    page.on('download', download => downloads.push(download.suggestedFilename()));
+    await page.evaluate(() => {
+        const w = window as any;
+        w.offerBlocks();
+        w.prepared = w.blocks.prepareMarks({FORMAT: 'gif', FROM: 'from', TO: 'to'}, w.util);
+    });
+    const allow = page.getByRole('button', {name: 'Allow stage recording'});
+    await allow.evaluate(button => (button as HTMLButtonElement).click());
+    assert.equal(await page.evaluate(() => (window as any).blocks.status()), 'requesting');
+    assert.deepEqual(await value(page, 'activity'), []);
+    await allow.click();
+    await page.waitForFunction(() => (window as any).blocks.status() === 'armed');
+    await page.evaluate(() => {
+        const {blocks} = window as any;
+        for (const NAME of ['to', 'from', 'from']) blocks.mark({NAME});
+    });
+    await page.waitForFunction(() => (window as any).host.recording.active());
+    await showChat(page);
+    await page.locator('[data-gui-stage]').evaluate(stage => {
+        Object.assign((stage as HTMLElement).style, {left: '20px', top: '260px', width: '480px', height: '360px'});
+    });
+    await page.waitForFunction(() => {
+        const stage = document.querySelector('[data-gui-stage]')!.getBoundingClientRect();
+        const panel = document.querySelector('[data-tw-plus-project-recorder]')!.shadowRoot!.querySelector('section')!.getBoundingClientRect();
+        return panel.left >= stage.right || panel.bottom <= stage.top;
+    });
+    await page.locator('[data-gui-stage]').getByText('Message', {exact: true}).waitFor();
+    await page.waitForTimeout(800);
+    await page.evaluate(() => (window as any).blocks.mark({NAME: 'to'}));
+    await page.waitForFunction(() => (window as any).blocks.status() === 'ready');
+    assert.deepEqual(await value(page, 'activity'), [true, false]);
+    assert.equal(await page.getByRole('link', {name: 'Save'}).getAttribute('download'), 'stage.gif');
+    assert.deepEqual(downloads, []);
+    await page.getByRole('button', {name: 'Close'}).click();
+    assert.deepEqual(await page.evaluate(() => {
+        const {hats, blocks} = window as any;
+        return [blocks.status(), ...hats.map((hat: any) => [hat.op, hat.fields.KIND, blocks.format({}, hat)])];
+    }), ['idle', ['twplusrecorder_whenRecording', 'started', ''], ['twplusrecorder_whenRecording', 'ready', 'gif']]);
+});
+
+test('tab audio requires separate opt-in and host disposal cancels pending recording setup', async t => {
+    const page = await editor(t);
+    await page.evaluate(() => {
+        const w = window as any;
+        w.offerBlocks();
+        w.prepared = w.blocks.prepare({FORMAT: 'video', SOUND: 'tab'}, w.util);
+    });
+    const allow = page.getByRole('button', {name: 'Allow stage recording'});
+    assert.ok(await allow.isDisabled());
+    await page.getByRole('checkbox').check();
+    assert.ok(await allow.isEnabled());
+    await page.evaluate(() => (window as any).host.dispose());
+    await value(page, 'prepared');
+    assert.equal(await allow.count(), 0);
+    assert.deepEqual(await value(page, 'activity'), []);
+    assert.deepEqual(await value(page, 'hats'), []);
+});
+
+test('runtime boundaries clear ready and pending scripts without a VM forwarding the events', async t => {
+    const page = await editor(t);
+    await page.evaluate(() => {
+        const w = window as any;
+        w.offerBlocks();
+        w.prepared = w.blocks.prepareSeconds({FORMAT: 'gif', SECONDS: 1}, w.util);
+    });
+    await page.getByRole('button', {name: 'Allow stage recording'}).click();
+    await value(page, 'prepared');
+    await page.evaluate(() => (window as any).blocks.start({}, (window as any).util));
+    await page.waitForFunction(() => (window as any).blocks.status() === 'ready');
+    const result = await page.evaluate(async () => {
+        const {blocks, runtime, util, recorder, hats, runtimeListeners} = window as any;
+        runtime.emit('PROJECT_STOP_ALL');
+        const phases = [blocks.status(), blocks.status({}, hats[1])];
+        for (const kind of ['PROJECT_START', 'PROJECT_LOADED', 'RUNTIME_DISPOSED']) {
+            const prepared = blocks.prepare({FORMAT: 'video'}, util);
+            phases.push(blocks.status());
+            runtime.emit(kind);
+            await prepared;
+            phases.push(blocks.status());
+        }
+        recorder.dispose();
+        return [phases, hats.map((h: any) => h.fields.KIND), runtimeListeners.size];
+    });
+    assert.deepEqual(result, [['idle', 'idle', 'requesting', 'idle', 'requesting', 'idle', 'requesting', 'idle'], ['started', 'ready'], 0]);
+    assert.equal(await page.locator('[data-tw-plus-project-recorder]').count(), 0);
 });

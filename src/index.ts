@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import {registrationFor} from './extension.ts';
+import {projectControls} from './project-ui.ts';
 import {projectHost, type ProjectRecordingHost} from './project-host.ts';
 import {claim, type ProjectRecorder} from './project.ts';
 import {recordingActivity, type RecordingActivity} from './activity.ts';
@@ -6,6 +8,7 @@ import {canRecord, captureElement, RecordError, recordStream, type Recording} fr
 import {fitArea, longest, readRecordRequest, type Area, type RecordEnd, type RecordOptions, type RecordStart} from './options.ts';
 import {problemText, texts} from './text.ts';
 
+export {RECORDER_EXTENSION_ID, createRecorderExtensionClass, registerProjectRecorder} from './extension.ts';
 export type {ProjectRecorder, RecordingPlan} from './project.ts';
 export type {ProjectRecordingHost} from './project-host.ts';
 export {readRecordRequest, type Area, type RecordEnd, type RecordOptions, type RecordStart} from './options.ts';
@@ -13,6 +16,11 @@ export type {RecordingActivity} from './activity.ts';
 export {canRecord, type Recording} from './capture.ts';
 
 interface Control {update(state: {visible?: boolean; expanded?: boolean}): void; focus(): void; dispose(): void}
+interface Lifecycle {
+    on(event: string, listener: () => void): unknown;
+    off?(event: string, listener: () => void): unknown;
+    removeListener?(event: string, listener: () => void): unknown;
+}
 export interface RecorderPorts {
     document: Document;
     locale?: string;
@@ -20,8 +28,7 @@ export interface RecorderPorts {
     /** The editor's menu bar controls. */
     controls?: {addButton(options: {id: string; label: string; icon: string; onClick(): void}): Control};
     /** The menu bar drops its controls when a project loads. */
-    vm?: {on(event: string, listener: () => void): unknown; off?(event: string, listener: () => void): unknown;
-        removeListener?(event: string, listener: () => void): unknown};
+    vm?: Lifecycle & {runtime?: Lifecycle};
 }
 export interface RecorderHandle {readonly project?: ProjectRecorder; readonly recording: RecordingActivity; open(): void; dispose(): void}
 
@@ -77,11 +84,18 @@ export function attachRecorder({document, locale = 'en', controls, vm, project}:
     const view = document.defaultView!;
     // A document without a window has no screen to record.
     if (!view?.location) return {recording: activity.recording, open() {}, dispose: activity.dispose};
+    const registration = vm && registrationFor(vm);
+    const panel = registration && !project ? projectControls(document, locale, registration.events) : undefined;
+    project ??= panel?.ui;
     const session = project && projectHost(document, locale, project, activity);
+    const connection = session && registration?.attach(session.api, activity.recording, session.dispose);
+    const reset = () => {session?.reset(); connection?.reset();};
+    // Scratch VM only forwards PROJECT_START. The runtime emits all four boundaries.
+    const lifecycle = vm?.runtime?.on ? vm.runtime : vm;
     const resets = ['PROJECT_STOP_ALL', 'PROJECT_START', 'PROJECT_LOADED', 'RUNTIME_DISPOSED'];
     if (session) {
-        for (const event of resets) vm?.on(event, session.reset);
-        view.addEventListener('pagehide', session.reset);
+        for (const event of resets) lifecycle?.on(event, reset);
+        view.addEventListener('pagehide', reset);
     }
     const pageURL = view.location.href;
     const t = texts(locale);
@@ -400,9 +414,11 @@ export function attachRecorder({document, locale = 'en', controls, vm, project}:
             if (disposed) return;
             disposed = true;
             if (session) {
-                for (const event of resets) (vm?.off || vm?.removeListener)?.call(vm, event, session.reset);
-                view.removeEventListener('pagehide', session.reset);
+                for (const event of resets) (lifecycle?.off || lifecycle?.removeListener)?.call(lifecycle, event, reset);
+                view.removeEventListener('pagehide', reset);
+                connection?.detach();
                 session.dispose();
+                panel?.dispose();
             }
             activity.dispose();
             close?.(); releaseTour();
