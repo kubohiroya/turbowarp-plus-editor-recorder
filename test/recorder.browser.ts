@@ -19,6 +19,8 @@ async function editor(t: TestContext, query = '', allow = true) {
             return {update: state => Object.assign(window.shown, state), focus() {}, dispose() {}};}};
         const vm = {on: (event, listener) => {window.loaded = listener;}, removeListener() {}};
         window.attach = () => {window.recorder = attachRecorder({document, locale: 'en', controls, vm});}; attach();
+        window.activity = [];
+        window.recorder.recording.subscribe(active => window.activity.push(active));
         window.tour = detail => document.dispatchEvent(new CustomEvent('tw-plus-tour', {detail}));
         // What the guide does before it starts.
         window.go = async () => {const waits = []; document.dispatchEvent(new CustomEvent('tw-plus-tour-ready', {detail: {wait: item => waits.push(item)}}));
@@ -54,7 +56,7 @@ const corners = (page: Page) => page.evaluate(async () => {
     canvas.width = media instanceof HTMLVideoElement ? media.videoWidth : media.naturalWidth;
     canvas.height = media instanceof HTMLVideoElement ? media.videoHeight : media.naturalHeight;
     const context = canvas.getContext('2d')!; context.drawImage(media, 0, 0);
-    return {width: canvas.width, height: canvas.height, pixels: ([[4, 60], [canvas.width - 5, 4], [4, canvas.height - 5], [canvas.width - 5, canvas.height - 5], [100, canvas.height - 2]] as const)
+    return {width: canvas.width, height: canvas.height, pixels: ([[4, canvas.height / 2], [canvas.width - 5, 4], [4, canvas.height - 5], [canvas.width - 5, canvas.height - 5], [100, canvas.height - 2]] as const)
         .map(([x, y]) => [...context.getImageData(x, y, 1, 1).data].slice(0, 3))};
 });
 const green = (pixel: number[]) => pixel[1]! > 150 && pixel[0]! < 70 && pixel[2]! < 70;
@@ -73,11 +75,14 @@ test('a video holds only the framed area and stops with the button', async t => 
     await page.getByText('Recording finished').waitFor();
     await page.getByRole('button', {name: 'Stop recording'}).waitFor({state: 'hidden'});
     const seen = await corners(page);
-    assert.deepEqual([seen.width, seen.height], [320, 240]);
+    // Chromium can return either CSS or physical pixels on a Retina display.
+    assert.ok(seen.width === 320 || seen.width === 640);
+    assert.equal(seen.height, seen.width * 3 / 4);
     assert.ok(seen.pixels.every(green), JSON.stringify(seen.pixels));
     const file = await saved(page);
     assert.match(file.name, /^turbowarp-plus-\d{8}-\d{6}\.(mp4|webm)$/);
     assert.ok(file.bytes.length > 1000);
+    assert.deepEqual(await value(page, 'activity'), [true, false]);
 });
 
 test('a GIF ends by itself after the chosen seconds', async t => {
@@ -85,9 +90,12 @@ test('a GIF ends by itself after the chosen seconds', async t => {
     await record(page);
     await page.getByText('Recording finished').waitFor({timeout: 15000});
     const seen = await corners(page);
-    assert.deepEqual([seen.width, seen.height], [320, 240]);
+    // Chromium can return either CSS or physical pixels on a Retina display.
+    assert.ok(seen.width === 320 || seen.width === 640);
+    assert.equal(seen.height, seen.width * 3 / 4);
     assert.ok(seen.pixels.every(green), JSON.stringify(seen.pixels));
     const file = await saved(page);
+    assert.deepEqual(await value(page, 'activity'), [true, false]);
     assert.match(file.name, /\.gif$/); assert.equal(file.bytes.subarray(0, 6).toString(), 'GIF89a');
     // Several frames, not one still picture.
     assert.ok(file.bytes.toString('latin1').split('\x21\xf9\x04').length > 8);
@@ -101,10 +109,13 @@ test('a tour waits for the recording and its marks bound it', async t => {
     await record(page);
     await page.waitForFunction(() => (window as any).touring);
     assert.equal(await page.getByText('Waiting for the start').isVisible(), true);
+    assert.deepEqual(await value(page, 'activity'), []);
     await page.evaluate(() => (window as any).tour({type: 'mark', name: 'a'}));
     await page.getByText(/^1s$/).waitFor();
+    assert.deepEqual(await value(page, 'activity'), [true]);
     await page.evaluate(() => (window as any).tour({type: 'mark', name: 'b'}));
     await page.getByText('Recording finished').waitFor();
+    assert.deepEqual(await value(page, 'activity'), [true, false]);
     // The tour has gone by, so the next recording cannot wait for it.
     await page.getByRole('button', {name: 'Record again'}).click();
     assert.equal(await page.getByLabel('Start', {exact: true}).count(), 0);
@@ -128,6 +139,7 @@ test('a refused permission is explained and nothing is recorded', async t => {
     await record(page);
     await page.getByRole('alert').filter({hasText: 'Recording was not allowed'}).waitFor();
     assert.equal(await page.getByRole('link', {name: 'Save'}).count(), 0);
+    assert.deepEqual(await value(page, 'activity'), []);
 });
 
 test('the frame moves by drag and by keys, and the button survives a project load', async t => {
@@ -192,4 +204,108 @@ test('the panel and the Stop button work over a modal dialog, and outlive it', a
     await page.evaluate(() => document.querySelector('dialog')!.remove());
     await page.getByRole('button', {name: 'Close'}).click();
     assert.equal(await page.locator('[data-tw-plus-recorder]').count(), 0);
+});
+
+/** Use the published Chat UI when supplied. The default fixture has no package or network dependency. */
+async function showChat(page: Page) {
+    if (process.env.CHAT_UI_DIR) {
+        await page.evaluate(() => {
+            const stage = document.querySelector('[data-gui-stage]')!;
+            (window as any).Scratch = {
+                vm: {runtime: {startHats: () => []}},
+                extensions: {unsandboxed: true, register: (ui: unknown) => {(window as any).chatUI = ui;}},
+                renderer: {addOverlay: (el: HTMLElement) => stage.append(el), removeOverlay: (el: HTMLElement) => el.remove()},
+                translate: (text: string) => text, Cast: {toString: String}, BlockType: {}, ArgumentType: {}
+            };
+        });
+        await page.addScriptTag({path: process.env.CHAT_UI_DIR + '/dist/turbowarp-chat-ui.js'});
+        await page.evaluate(() => {
+            const ui = (window as any).chatUI, util = {thread: {}};
+            const args = {VIEW: 'room', SPEAKER: 'host'};
+            ui.createView(args, util);
+            ui.setSpeaker({...args, NAME: 'Speaker', SIDE: 'left'}, util);
+            ui.say({...args, TEXT: 'Message'}, util);
+            ui.showView({...args, AREA: 'full'}, util);
+        });
+    } else {
+        await page.evaluate(() => {
+            const log = document.createElement('section');
+            log.style.cssText = 'position:absolute;left:20px;top:60px;background:white;font:20px/40px sans-serif;color:black';
+            log.innerHTML = '<div>Speaker</div><div>Message</div>';
+            document.querySelector('[data-gui-stage]')!.append(log);
+        });
+    }
+}
+
+for (const format of ['video', 'gif']) test(`${format} includes the chat but excludes the invitation window`, async t => {
+    const page = await editor(t, '?record=' + format + '&record_seconds=3');
+    await page.getByText(/Chat names and messages/).waitFor();
+    await record(page);
+    await page.waitForFunction(() => (window as any).recorder.recording.active());
+    const dialog = page.waitForEvent('popup');
+    await page.evaluate(() => {
+        const other = window.open('', '_blank', 'popup,width=450,height=560')!;
+        other.document.body.style.background = '#ff00ff';
+        other.document.body.textContent = 'Invitation and admission';
+    });
+    const popup = await dialog;
+    await popup.getByText('Invitation and admission').waitFor();
+    // Only show the names and posts after opening the invitation window.
+    await showChat(page);
+    const stage = page.locator('[data-gui-stage]');
+    const bounds = (await stage.boundingBox())!;
+    const boxes = await Promise.all(['Speaker', 'Message'].map(async text => {
+        const item = stage.getByText(text, {exact: true});
+        await item.waitFor({timeout: 5000});
+        const box = (await item.boundingBox())!;
+        return {...box, x: box.x - bounds.x, y: box.y - bounds.y};
+    }));
+    await page.getByRole('link', {name: 'Save'}).waitFor({timeout: 12000});
+    assert.ok(!popup.isClosed());
+    const result = await page.evaluate(async ({boxes, bounds}) => {
+        const media = document.querySelector('[data-tw-plus-recorder]')!.shadowRoot!.querySelector<HTMLVideoElement | HTMLImageElement>('video,img')!;
+        const canvas = document.createElement('canvas');
+        canvas.width = bounds.width;
+        canvas.height = bounds.height;
+        const ctx = canvas.getContext('2d')!;
+        if (media instanceof HTMLVideoElement) {
+            await new Promise(resolve => {media.onseeked = resolve; media.currentTime = 2;});
+            ctx.drawImage(media, 0, 0, canvas.width, canvas.height);
+        } else {
+            const data = await (await fetch(media.src)).arrayBuffer();
+            const decoder = new (window as any).ImageDecoder({type: 'image/gif', data});
+            await decoder.tracks.ready;
+            const {image} = await decoder.decode({frameIndex: decoder.tracks.selectedTrack.frameCount - 1});
+            ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+            image.close();
+            decoder.close();
+        }
+        const count = (data: Uint8ClampedArray, match: (r: number, g: number, b: number) => boolean) => {
+            let total = 0;
+            for (let i = 0; i < data.length; i += 4) if (match(data[i], data[i + 1], data[i + 2])) total++;
+            return total;
+        };
+        return {
+            ink: boxes.map(({x, y, width, height}) =>
+                count(ctx.getImageData(x, y, width, height).data, (r, g, b) => Math.max(r, g, b) < 150)),
+            invitation: count(ctx.getImageData(0, 0, canvas.width, canvas.height).data, (r, g, b) => r > 200 && g < 60 && b > 200)
+        };
+    }, {boxes, bounds});
+    assert.ok(result.ink.every(pixels => pixels > 25), JSON.stringify(result));
+    assert.equal(result.invitation, 0);
+    assert.deepEqual(await value(page, 'activity'), [true, false]);
+});
+
+test('disposing during capture ends the notice exactly once and does not reopen the panel', async t => {
+    const page = await editor(t, '?record=video');
+    await record(page);
+    await page.waitForFunction(() => (window as any).recorder.recording.active());
+    await page.evaluate(() => {
+        const {recorder} = window as any;
+        recorder.dispose();
+        recorder.dispose();
+        recorder.open();
+    });
+    assert.deepEqual(await value(page, 'activity'), [true, false]);
+    assert.equal(await page.locator('[data-tw-plus-recorder],[data-tw-plus-recorder-area]').count(), 0);
 });
