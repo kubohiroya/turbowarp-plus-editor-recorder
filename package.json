@@ -1,6 +1,6 @@
 {
   "name": "@kubohiroya/turbowarp-plus-editor-recorder",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Record a chosen part of TurboWarp Plus Editor as a video or an animated GIF",
   "type": "module",
   "license": "MPL-2.0",
