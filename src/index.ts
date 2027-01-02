@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+import {recordingActivity, type RecordingActivity} from './activity.ts';
 import {canRecord, captureElement, RecordError, recordStream, type Recording} from './capture.ts';
 import {fitArea, longest, readRecordRequest, type Area, type RecordEnd, type RecordOptions, type RecordStart} from './options.ts';
 import {problemText, texts} from './text.ts';
 
 export {readRecordRequest, type Area, type RecordEnd, type RecordOptions, type RecordStart} from './options.ts';
+export type {RecordingActivity} from './activity.ts';
 export {canRecord, type Recording} from './capture.ts';
 
 interface Control {update(state: {visible?: boolean; expanded?: boolean}): void; focus(): void; dispose(): void}
@@ -16,7 +18,7 @@ export interface RecorderPorts {
     vm?: {on(event: string, listener: () => void): unknown; off?(event: string, listener: () => void): unknown;
         removeListener?(event: string, listener: () => void): unknown};
 }
-export interface RecorderHandle {open(): void; dispose(): void}
+export interface RecorderHandle {readonly recording: RecordingActivity; open(): void; dispose(): void}
 
 const css = `
 :host{all:initial}
@@ -66,9 +68,10 @@ const answered = new WeakSet<Document>();
  * it in the browser. A `record` link only opens the panel with its settings.
  */
 export function attachRecorder({document, locale = 'en', controls, vm}: RecorderPorts): RecorderHandle {
+    const activity = recordingActivity();
     const view = document.defaultView!;
     // A document without a window has no screen to record.
-    if (!view?.location) return {open() {}, dispose() {}};
+    if (!view?.location) return {recording: activity.recording, open() {}, dispose: activity.dispose};
     const pageURL = view.location.href;
     const t = texts(locale);
     const request = answered.has(document) ? undefined : readRecordRequest(pageURL);
@@ -77,6 +80,7 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
     const hasTour = pageQuery.has('tour') || pageQuery.has('tour_url');
     let control: Control | undefined;
     let close: (() => void) | undefined;
+    let disposed = false;
 
     // A tour of a recording link waits for the reader's click and the browser's permission.
     let releaseTour = () => {};
@@ -86,7 +90,7 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
     if (holding) document.addEventListener('tw-plus-tour-ready', hold);
 
     const open = () => {
-        if (close) return;
+        if (disposed || close) return;
         const host = document.createElement('div');
         host.dataset.twPlusRecorder = '';
         const root = host.attachShadow({mode: 'open'});
@@ -149,9 +153,13 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
         let address = '';
         const forget = () => {if (address) view.URL.revokeObjectURL(address); address = '';};
         const resized = () => place(area);
-        close = () => {
+        const closePanel = close = () => {
             close = undefined;
-            running?.abort(); forget(); releaseTour();
+            if (running) {
+                running.abort();
+                activity.stop(running.signal);
+            }
+            forget(); releaseTour();
             view.removeEventListener('resize', resized); view.clearInterval(settling);
             host.remove(); target.remove();
             control?.update({expanded: false}); control?.focus();
@@ -178,7 +186,7 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
             const initial = area;
             const waiting = view.setInterval(() => {
                 const stage = box(places.stage(document));
-                if (!close || running || area !== initial) view.clearInterval(waiting);
+                if (close !== closePanel || running || area !== initial) view.clearInterval(waiting);
                 else if (stage) {view.clearInterval(waiting); place(stage); dodge();}
             }, 200);
         }
@@ -323,20 +331,22 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
                 const recording = await recordStream(document, stream, chosen, {signal: abort.signal,
                     armed: () => {if (followsTour) {releaseTour(); tourAhead = false;}},
                     started: () => {
+                        activity.start(abort.signal);
                         const from = Date.now(), show = () => {status.textContent = `${Math.floor((Date.now() - from) / 1000)}s`;};
                         show(); status.removeAttribute('role'); clock = view.setInterval(show, 250);
                     }});
-                if (!close) return;
+                if (close !== closePanel) return;
                 if (recording) done(recording); else setup();
             } catch (error) {
-                if (!close) return;
+                if (close !== closePanel) return;
                 const problem = error instanceof RecordError ? error.problem : 'failed';
                 if (problem === 'failed') console.error(error);
                 setup(problemText(problem, locale));
             } finally {
+                activity.stop(abort.signal);
                 view.clearInterval(clock);
                 if (running === abort) running = undefined;
-                if (close) {
+                if (close === closePanel) {
                     if (live.matches(':popover-open')) live.hidePopover();
                     if (!panel.matches(':popover-open')) panel.showPopover();
                 }
@@ -369,8 +379,12 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
         if (document.body) open(); else document.addEventListener('DOMContentLoaded', open, {once: true});
     }
     return {
+        recording: activity.recording,
         open,
         dispose() {
+            if (disposed) return;
+            disposed = true;
+            activity.dispose();
             close?.(); releaseTour();
             document.removeEventListener('tw-plus-tour-ready', hold);
             document.removeEventListener('DOMContentLoaded', open);

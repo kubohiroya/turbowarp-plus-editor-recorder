@@ -44,6 +44,20 @@ recorder.dispose();
 
 Attach it before the guide when both are used. They meet only through events on `document` (`tw-plus-tour-ready` and `tw-plus-tour`) and do not depend on each other.
 
+## Recording with project chat
+
+Names and messages inside the frame appear in both video and GIF files. Tell participants before recording. Keep invitations and admission controls in a separate window. Region Capture includes everything visible in the framed part of the tab.
+
+Read `recorder.recording.active()` for the current state. `recorder.recording.subscribe(listener)` reports subsequent starts and stops and returns an unsubscribe function. Waiting for permission or a tour mark, or denying permission, sends no start. Stopping, failing during capture or disposing ends the notice once. Cleanup proceeds independently of message delivery.
+
+Pass `recording: recorder.recording` to a project chat host that supports recording notices. The relay and participants receive a boolean. Media, frames and save locations stay local. Unsubscribe on disconnection and remove the chat option before reverting to an earlier release.
+
+The browser tests open a separate invitation window, put a name and a message on stage, then decode both formats to check text and the invitation window's marker color. They use a local fixture by default. To run with an unpacked Chat UI distribution, set its directory as follows.
+
+```sh
+CHAT_UI_DIR=/path/to/turbowarp-chat-ui npm run test:browser
+```
+
 ## Development
 
 ```sh
