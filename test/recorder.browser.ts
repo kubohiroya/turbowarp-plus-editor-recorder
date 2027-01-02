@@ -18,6 +18,7 @@ async function editor(t: TestContext, query = '', allow = true) {
         const controls = {addButton(options) {window.control = options; window.shown = {}; window.added = (window.added || 0) + 1;
             return {update: state => Object.assign(window.shown, state), focus() {}, dispose() {}};}};
         const vm = {on: (event, listener) => {window.loaded = listener;}, removeListener() {}};
+        window.attachProject = project => {window.recorder = attachRecorder({document, locale: 'en', controls, vm, project});};
         window.attach = () => {window.recorder = attachRecorder({document, locale: 'en', controls, vm});}; attach();
         window.activity = [];
         window.recorder.recording.subscribe(active => window.activity.push(active));
@@ -308,4 +309,84 @@ test('disposing during capture ends the notice exactly once and does not reopen 
     });
     assert.deepEqual(await value(page, 'activity'), [true, false]);
     assert.equal(await page.locator('[data-tw-plus-recorder],[data-tw-plus-recorder-area]').count(), 0);
+});
+
+async function project(page: Page, format: 'video' | 'gif') {
+    await page.evaluate(format => {
+        const w = window as any;
+        w.recorder.dispose();
+        w.attachProject({
+            stage: () => document.querySelector('[data-gui-stage]'),
+            confirm(req: any) {
+                w.request = req;
+                const button = document.createElement('button');
+                button.textContent = 'Share stage';
+                button.onclick = e => req.approve(e);
+                document.body.append(button);
+                req.signal.addEventListener('abort', () => button.remove());
+            },
+            preview(file: any, close: () => void) {
+                w.preview = {size: file.blob.size, format: file.extension};
+                w.closePreview = close;
+            }
+        });
+        w.project = w.recorder.project;
+        w.prepared = w.project.prepare({format, start: {on: 'mark', name: 'from'},
+            end: {on: 'mark', name: 'to'}}, new AbortController().signal);
+    }, format);
+}
+for (const format of ['gif', 'video'] as const) test('only project marks control a stage ' + format, async t => {
+    const page = await editor(t);
+    await project(page, format);
+    assert.match(await page.evaluate(() => (window as any).request.notice), /Chat names/);
+    assert.equal(await page.evaluate(() => (window as any).project.status().phase), 'requesting');
+    await page.getByRole('button', {name: 'Share stage'}).click();
+    await page.waitForFunction(() => (window as any).project.status().phase === 'armed');
+    await page.evaluate(() => {
+        const w = window as any;
+        w.tour({type: 'mark', name: 'from'});
+        w.project.mark('to');
+        w.recorder.open();
+    });
+    assert.equal(await page.locator('[data-tw-plus-recorder]').count(), 0);
+    assert.equal(await page.evaluate(() => (window as any).project.status().phase), 'armed');
+    await page.evaluate(() => {
+        const w = window as any;
+        w.project.mark('from');
+        w.project.mark('from');
+        w.tour({type: 'mark', name: 'to'});
+        w.tour({type: 'stop'});
+    });
+    await page.waitForFunction(() => (window as any).recorder.recording.active());
+    await page.waitForTimeout(800);
+    await page.evaluate(() => (window as any).project.mark('to'));
+    await page.waitForFunction(() => (window as any).project.status().phase === 'ready');
+    const status = await page.evaluate(() => (window as any).project.status());
+    const preview = await value(page, 'preview');
+    assert.ok(preview.size > 100);
+    assert.equal(status.result.format, preview.format);
+    assert.equal(status.result.width / status.result.height, 320 / 240);
+    assert.deepEqual(Object.keys(status.result).sort(), ['format', 'height', 'seconds', 'width']);
+    assert.equal(await page.evaluate(() => (window as any).recorder.recording.active()), false);
+    await page.evaluate(() => (window as any).closePreview());
+    assert.equal(await page.evaluate(() => (window as any).project.status().phase), 'idle');
+});
+
+test('a synthetic approval cannot record the stage', async t => {
+    const page = await editor(t);
+    await project(page, 'video');
+    await page.evaluate(() => (window as any).request.approve(new Event('click')));
+    assert.deepEqual(await value(page, 'prepared'), {ok: false, code: 'DENIED'});
+    assert.equal(await value(page, 'preview'), undefined);
+});
+
+test('losing the stage releases an armed stream without a preview', async t => {
+    const page = await editor(t);
+    await project(page, 'gif');
+    await page.getByRole('button', {name: 'Share stage'}).click();
+    await page.waitForFunction(() => (window as any).project.status().phase === 'armed');
+    await page.evaluate(() => document.querySelector('[data-gui-stage]')!.remove());
+    await page.waitForFunction(() => (window as any).request.signal.aborted);
+    assert.equal(await page.evaluate(() => (window as any).project.status().error), 'OTHER_SURFACE');
+    assert.equal(await value(page, 'preview'), undefined);
 });

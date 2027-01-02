@@ -67,3 +67,26 @@ npm run test:browser
 ```
 
 ライセンスは MPL-2.0 です。GIFの書き出しに [gifenc](https://github.com/mattdesl/gifenc)（MIT）を使っています。
+
+## 作品からの区間指定
+
+ホストが `attachRecorder` の `project` に `ProjectRecordingHost` を渡したときだけ、ハンドルの `project` が有効になる。既存の手動録画とツアーはそのまま使える。同じ表示面で録画の準備が重なると、作品側は `BUSY` を受け取る。ブロックの登録と製品の確認画面への接続は別途必要。
+
+- `stage()` で現在のステージ表示枠を返す。ホストは `confirm(request)` で対象と `notice` を示す。タブの音声を希望する場合は `soundNotice` を表示し、音声用の確認を別に取る。本人が押したボタンのイベントから `request.approve(event, audioConfirmed)` を呼ぶ。拒否や停止は `request.stop()` で行う。共有中の表示と停止ボタンは録画範囲の外に置き、`request.signal` の中断時に外す。許可待ちと開始待ちはそれぞれ最長120秒。
+- `preview(file, close)` はホストだけが受け取る。本人に保存か破棄を選んでもらい、プレビューを閉じるときに生成した URL を解放して `close()` を呼ぶ。作品が受け取る結果は形式・幅・高さ・秒数に限る。
+- `events` に所有者のイベント送受信口を渡すと、`bindRecording` で開始・完成・失敗を登録できる。印には前後の空白を除いた1〜100文字の名前か一般用シンボルの `{symbolId}` を使う。ID と同名の文字列は区別する。
+- VM の全停止、再実行、作品の読み込み、破棄で登録と録画を解除する。ホストは VM を渡し、表示面の破棄時にハンドルの `dispose()` を呼ぶ。
+
+録画を断っても本編を実行する例。
+
+```ts
+const recorder = handle.project;
+await recorder?.prepare({
+    format: 'gif', start: {on: 'mark', name: '出発'}, end: {on: 'mark', name: '到着'}
+}, signal);
+recorder?.mark('出発');
+await playScene();
+recorder?.mark('到着');
+```
+
+切り戻す場合はハンドルを破棄し、`project` を渡さない従来の接続へ戻す。

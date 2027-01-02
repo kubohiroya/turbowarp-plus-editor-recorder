@@ -67,3 +67,26 @@ npm run test:browser
 ```
 
 The license is MPL-2.0. GIF files are written with [gifenc](https://github.com/mattdesl/gifenc) (MIT).
+
+## Project recording segments
+
+Passing a trusted `ProjectRecordingHost` as the `project` option of `attachRecorder` enables `handle.project`. Manual and tour recording remain available. A project receives `BUSY` if the same document is already in use. Block registration and the product's consent UI require separate integration.
+
+- Return the current stage frame from `stage()`. In `confirm(request)`, show the target and `notice`. If requested, show `soundNotice` and obtain separate consent for tab audio. Call `request.approve(event, audioConfirmed)` in the user's click handler. Call `request.stop()` to decline or stop. Keep a sharing indicator and Stop button outside the frame until `request.signal` aborts. The permission and start waits each expire after 120 seconds.
+- Only the host receives `preview(file, close)`. Let the user save or discard the recording. Revoke any object URLs and call `close()` when the preview closes. Projects receive only the format, width, height and duration.
+- Pass the owner's event port as `events` for `bindRecording` to report started, ready and failed transitions. A mark is a trimmed name of 1–100 characters or a general symbol reference `{symbolId}`. A string matching a symbol ID remains a separate mark.
+- Supply the VM to release bindings and active recordings on stop, restart, load or disposal. Dispose the handle when removing its surface.
+
+The scene runs even when the viewer declines recording.
+
+```ts
+const recorder = handle.project;
+await recorder?.prepare({
+    format: 'gif', start: {on: 'mark', name: 'departure'}, end: {on: 'mark', name: 'arrival'}
+}, signal);
+recorder?.mark('departure');
+await playScene();
+recorder?.mark('arrival');
+```
+
+To roll back, dispose the handle and reconnect without the `project` option.

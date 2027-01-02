@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import {createGif} from './gif.ts';
-import {limitSeconds, outputSize, type RecordEnd, type RecordOptions, type RecordStart} from './options.ts';
+import {RecordError, limitSeconds, outputSize, type RecordEnd, type RecordOptions, type RecordStart} from './options.ts';
 
 interface CropTargetClass {fromElement(element: Element): Promise<unknown>}
 interface CroppableTrack extends MediaStreamTrack {cropTo?(target: unknown): Promise<void>}
 type RecorderWindow = Window & typeof globalThis & {CropTarget?: CropTargetClass};
 
-export type RecordProblem = 'unsupported' | 'denied' | 'other-surface' | 'failed';
-export class RecordError extends Error {
-    readonly problem: RecordProblem;
-    constructor(problem: RecordProblem, cause?: unknown) {super(problem, {cause}); this.problem = problem;}
-}
+export {RecordError, type RecordProblem} from './options.ts';
 export interface Recording {blob: Blob; extension: 'mp4' | 'webm' | 'gif'; width: number; height: number; seconds: number}
 
 /** Only browsers that can crop a tab to an element. Others would record a whole window or screen. */
@@ -24,7 +20,7 @@ function videoType(view: RecorderWindow, width: number, height: number, sound: b
 }
 
 /** Asks the browser for this tab, cropped to `element`. Call it from the reader's click. */
-export async function captureElement(element: HTMLElement, sound: boolean) {
+export async function captureElement(element: HTMLElement, sound: boolean, signal?: AbortSignal) {
     const view = element.ownerDocument.defaultView as RecorderWindow;
     if (!canRecord(view)) throw new RecordError('unsupported');
     let stream: MediaStream;
@@ -36,14 +32,16 @@ export async function captureElement(element: HTMLElement, sound: boolean) {
         throw new RecordError((error as Error)?.name === 'NotAllowedError' ? 'denied' : 'failed', error);
     }
     const track = stream.getVideoTracks()[0] as CroppableTrack;
+    const cancel = () => stream.getTracks().forEach(item => item.stop());
+    signal?.addEventListener('abort', cancel, {once: true});
     try {
         // This also proves that the reader picked this tab. Another tab, window or screen cannot be cropped to our element.
-        if (!track.cropTo) throw new Error('No region capture');
+        if (signal?.aborted || !track.cropTo) throw new Error('No region capture');
         await track.cropTo(await view.CropTarget!.fromElement(element));
     } catch (error) {
         stream.getTracks().forEach(item => item.stop());
         throw new RecordError('other-surface', error);
-    }
+    } finally {signal?.removeEventListener('abort', cancel);}
     return stream;
 }
 
@@ -88,7 +86,9 @@ export async function recordStream(document: Document, stream: MediaStream, opti
                 ['end', 'stop', 'error'].includes(detail.type))) end();
         };
         const stop = () => {begin(); end();};
-        document.addEventListener('tw-plus-tour', follow);
+        if (options.start.on !== 'now' || options.end.on === 'tour' || options.end.on === 'mark') {
+            document.addEventListener('tw-plus-tour', follow);
+        }
         signal.addEventListener('abort', stop, {once: true});
         // The browser's own "Stop sharing" button.
         track.addEventListener('ended', stop, {once: true});

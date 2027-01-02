@@ -51,3 +51,9 @@ export function readRecordRequest(pageURL: string): RecordOptions | undefined {
             {area: {left: area[0]!, top: area[1]!, width: area[2]!, height: area[3]!}})
     };
 }
+
+export type RecordProblem = 'unsupported' | 'denied' | 'other-surface' | 'failed';
+export class RecordError extends Error {
+    readonly problem: RecordProblem;
+    constructor(problem: RecordProblem, cause?: unknown) {super(problem, {cause}); this.problem = problem;}
+}

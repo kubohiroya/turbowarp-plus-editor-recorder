@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
+import {projectHost, type ProjectRecordingHost} from './project-host.ts';
+import {claim, type ProjectRecorder} from './project.ts';
 import {recordingActivity, type RecordingActivity} from './activity.ts';
 import {canRecord, captureElement, RecordError, recordStream, type Recording} from './capture.ts';
 import {fitArea, longest, readRecordRequest, type Area, type RecordEnd, type RecordOptions, type RecordStart} from './options.ts';
 import {problemText, texts} from './text.ts';
 
+export type {ProjectRecorder, RecordingPlan} from './project.ts';
+export type {ProjectRecordingHost} from './project-host.ts';
 export {readRecordRequest, type Area, type RecordEnd, type RecordOptions, type RecordStart} from './options.ts';
 export type {RecordingActivity} from './activity.ts';
 export {canRecord, type Recording} from './capture.ts';
@@ -12,13 +16,14 @@ interface Control {update(state: {visible?: boolean; expanded?: boolean}): void;
 export interface RecorderPorts {
     document: Document;
     locale?: string;
+    project?: ProjectRecordingHost;
     /** The editor's menu bar controls. */
     controls?: {addButton(options: {id: string; label: string; icon: string; onClick(): void}): Control};
     /** The menu bar drops its controls when a project loads. */
     vm?: {on(event: string, listener: () => void): unknown; off?(event: string, listener: () => void): unknown;
         removeListener?(event: string, listener: () => void): unknown};
 }
-export interface RecorderHandle {readonly recording: RecordingActivity; open(): void; dispose(): void}
+export interface RecorderHandle {readonly project?: ProjectRecorder; readonly recording: RecordingActivity; open(): void; dispose(): void}
 
 const css = `
 :host{all:initial}
@@ -67,11 +72,17 @@ const answered = new WeakSet<Document>();
  * Adds the recorder to the editor. Nothing is captured until the reader presses the button and allows
  * it in the browser. A `record` link only opens the panel with its settings.
  */
-export function attachRecorder({document, locale = 'en', controls, vm}: RecorderPorts): RecorderHandle {
+export function attachRecorder({document, locale = 'en', controls, vm, project}: RecorderPorts): RecorderHandle {
     const activity = recordingActivity();
     const view = document.defaultView!;
     // A document without a window has no screen to record.
     if (!view?.location) return {recording: activity.recording, open() {}, dispose: activity.dispose};
+    const session = project && projectHost(document, locale, project, activity);
+    const resets = ['PROJECT_STOP_ALL', 'PROJECT_START', 'PROJECT_LOADED', 'RUNTIME_DISPOSED'];
+    if (session) {
+        for (const event of resets) vm?.on(event, session.reset);
+        view.addEventListener('pagehide', session.reset);
+    }
     const pageURL = view.location.href;
     const t = texts(locale);
     const request = answered.has(document) ? undefined : readRecordRequest(pageURL);
@@ -91,6 +102,8 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
 
     const open = () => {
         if (disposed || close) return;
+        const release = claim(document);
+        if (!release) {releaseTour(); return;}
         const host = document.createElement('div');
         host.dataset.twPlusRecorder = '';
         const root = host.attachShadow({mode: 'open'});
@@ -155,6 +168,7 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
         const resized = () => place(area);
         const closePanel = close = () => {
             close = undefined;
+            release();
             if (running) {
                 running.abort();
                 activity.stop(running.signal);
@@ -380,10 +394,16 @@ export function attachRecorder({document, locale = 'en', controls, vm}: Recorder
     }
     return {
         recording: activity.recording,
+        ...(session && {project: session.api}),
         open,
         dispose() {
             if (disposed) return;
             disposed = true;
+            if (session) {
+                for (const event of resets) (vm?.off || vm?.removeListener)?.call(vm, event, session.reset);
+                view.removeEventListener('pagehide', session.reset);
+                session.dispose();
+            }
             activity.dispose();
             close?.(); releaseTour();
             document.removeEventListener('tw-plus-tour-ready', hold);
